@@ -35,6 +35,7 @@ let me = null,
 let invitation =
   new URLSearchParams(location.hash.slice(1)).get("invite") || "";
 if (invitation) history.replaceState(null, "", location.pathname);
+let sessionEpoch = 0;
 let timer;
 function toast(msg, error = false) {
   const t = $("#toast");
@@ -250,11 +251,15 @@ function exitPublicMode() {
 }
 async function reload() {
   if (me) {
+    const owner = me.id;
+    const epoch = sessionEpoch;
     const data = await Promise.all([
       api("/recipes"),
       api("/journal"),
       api("/foods"),
     ]);
+    // Discard a refresh that finished after sign-out or an account switch.
+    if (!me || me.id !== owner || sessionEpoch !== epoch) return;
     recipes = data[0].recipes;
     journal = data[1].entries;
     foods = data[2].foods;
@@ -350,8 +355,11 @@ function importForm() {
 }
 async function studio(id) {
   const r = recipes.find((x) => x.id === id);
+  if (!r) return;
   selected = id;
   const data = await api("/recipes/" + id + "/exports");
+  // Discard a delayed exports response after the user moved to another recipe.
+  if (selected !== id) return;
   modal(
     "Share something delicious.",
     `<p class="muted">${esc(r.title)} · Public copies exclude your original notes, private notes and nutrition mappings.</p><div class="actions"><button class="btn primary" data-action="copy-post">Copy blog / Tumblr text</button><button class="btn" data-action="download-tumblr">Tumblr draft JSON</button><button class="btn" data-action="copy-youtube">YouTube description</button><button class="btn" data-action="print">Print recipe card</button><button class="btn" data-action="download-recipe">Recipe JSON-LD</button></div><pre class="pre">${esc(data.markdown)}</pre><div class="notice">These are drafts you can paste into your accounts. Social accounts are not connected. Print your card to PDF, or use the recipe and photo for an image post.</div><hr class="divider"><div class="row spread"><div><h3>Your public recipe shelf</h3><p class="muted">${r.published ? "A reviewed snapshot is shared. Private edits do not update it until you publish again." : "This recipe is private. Publishing creates a separate reviewed copy."}</p></div><button class="btn accent" data-action="publish-form">${r.published ? "Review & update" : "Review & publish"}</button>${r.published ? `<a class="btn" href="/r/${r.id}" target="_blank" rel="noopener">Open public recipe ↗</a><button class="btn" data-action="unpublish">Remove public copy</button>` : ""}</div>`,
@@ -461,6 +469,7 @@ document.addEventListener("submit", async (e) => {
       });
       invitation = "";
       me = r.profile;
+      sessionEpoch += 1;
       exitPublicMode();
       // Show the one-time recovery key before the fallible notebook refresh.
       modal(
@@ -481,6 +490,7 @@ document.addEventListener("submit", async (e) => {
       }
     } else if (f.id === "login-form") {
       me = (await api("/open", "POST", { key: val(fd, "key").trim() })).profile;
+      sessionEpoch += 1;
       exitPublicMode();
       close();
       try {
@@ -737,6 +747,7 @@ document.addEventListener("click", async (e) => {
     } else if (a === "logout") {
       await api("/logout", "POST", {});
       me = null;
+      sessionEpoch += 1;
       recipes = [];
       journal = [];
       foods = [];
