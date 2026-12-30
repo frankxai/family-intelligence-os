@@ -243,6 +243,11 @@ function render() {
       .join("");
   });
 }
+function exitPublicMode() {
+  if (!publicMode) return;
+  publicMode = false;
+  history.replaceState(null, "", "/");
+}
 async function reload() {
   if (me) {
     const data = await Promise.all([
@@ -269,12 +274,34 @@ function login() {
       : `<form id="login-form"><p class="muted">Use your private notebook key to continue on this device.</p><label>Notebook key<input name="key" type="password" required maxlength="64" autocomplete="current-password"></label><p class="form-note">New here? Open the invitation link Frank shared with you.</p><div class="modal-footer"><button class="btn primary">Open notebook</button></div></form>`,
   );
 }
+function safeNumberInput(v) {
+  const n =
+    typeof v === "number"
+      ? v
+      : typeof v === "string" && v.trim() !== ""
+        ? Number(v)
+        : NaN;
+  return Number.isFinite(n) ? n : "";
+}
+function textList(v) {
+  return Array.isArray(v) ? v : [];
+}
 function recipeForm(r = {}) {
   if (!requireUser()) return;
-  selected = r.id || null;
+  const data = r && typeof r === "object" ? r : {};
+  selected = data.id || null;
+  const ingredientLines = textList(data.ingredients)
+    .map((i) =>
+      i && typeof i === "object"
+        ? i.amount
+          ? i.amount + " | " + i.name
+          : String(i.name ?? "")
+        : String(i ?? ""),
+    )
+    .join("\n");
   modal(
-    r.id ? "Refine your recipe." : "What did you cook?",
-    `<form id="recipe-form"><label>Recipe name<input name="title" required maxlength="160" value="${esc(r.title)}" placeholder="The dish you want to remember"></label><label>A little introduction<textarea name="description" rows="2" maxlength="2000" placeholder="What makes this one yours?">${esc(r.description)}</textarea></label><label>Your original kitchen notes<textarea name="source_note" maxlength="12000" placeholder="Write freely. This can be the whole recipe for now.">${esc(r.source_note)}</textarea></label><div class="form-grid"><label>Servings<input type="number" name="servings" min="0.1" max="1000" step="any" value="${r.servings ?? ""}" placeholder="Unknown is fine"></label><label>Total minutes<input type="number" name="minutes" min="0" max="10000" step="any" value="${r.minutes ?? ""}"></label></div><label>Ingredients · one per line<textarea name="ingredients" rows="5" placeholder="2 tbsp | olive oil&#10;1 | lime&#10;Fresh herbs">${esc((r.ingredients || []).map((i) => (i.amount ? i.amount + " | " + i.name : i.name)).join("\n"))}</textarea></label><p class="form-note">Optional format: quantity | ingredient. Leave quantities unknown until confirmed.</p><label>Method · one step per line<textarea name="steps" rows="5" placeholder="Add the steps you know.">${esc((r.steps || []).join("\n"))}</textarea></label><label>Notes for next time<textarea name="notes" maxlength="4000">${esc(r.notes)}</textarea></label><div class="form-grid"><label>Tags<input name="tags" value="${esc((r.tags || []).join(", "))}" placeholder="weeknight, comfort, vegetarian"></label><label>Status<select name="status"><option value="draft">Still experimenting</option><option value="tested" ${r.status === "tested" ? "selected" : ""}>Cooked & kept</option></select></label></div><label>Inspired by · source link<input type="url" name="source_url" value="${esc(r.source_url)}" placeholder="https://…"></label><label>Add a dish photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" capture="environment"></label><p class="form-note">Phone photos are resized to 1600 px and saved privately as JPEGs without location metadata. Keep your original.</p><div class="modal-footer"><button type="button" class="btn" data-action="close">Keep thinking</button><button class="btn primary">Save recipe</button></div></form>`,
+    data.id ? "Refine your recipe." : "What did you cook?",
+    `<form id="recipe-form"><label>Recipe name<input name="title" required maxlength="160" value="${esc(data.title)}" placeholder="The dish you want to remember"></label><label>A little introduction<textarea name="description" rows="2" maxlength="2000" placeholder="What makes this one yours?">${esc(data.description)}</textarea></label><label>Your original kitchen notes<textarea name="source_note" maxlength="12000" placeholder="Write freely. This can be the whole recipe for now.">${esc(data.source_note)}</textarea></label><div class="form-grid"><label>Servings<input type="number" name="servings" min="0.1" max="1000" step="any" value="${esc(safeNumberInput(data.servings))}" placeholder="Unknown is fine"></label><label>Total minutes<input type="number" name="minutes" min="0" max="10000" step="any" value="${esc(safeNumberInput(data.minutes))}"></label></div><label>Ingredients · one per line<textarea name="ingredients" rows="5" placeholder="2 tbsp | olive oil&#10;1 | lime&#10;Fresh herbs">${esc(ingredientLines)}</textarea></label><p class="form-note">Optional format: quantity | ingredient. Leave quantities unknown until confirmed.</p><label>Method · one step per line<textarea name="steps" rows="5" placeholder="Add the steps you know.">${esc(textList(data.steps).join("\n"))}</textarea></label><label>Notes for next time<textarea name="notes" maxlength="4000">${esc(data.notes)}</textarea></label><div class="form-grid"><label>Tags<input name="tags" value="${esc(textList(data.tags).join(", "))}" placeholder="weeknight, comfort, vegetarian"></label><label>Status<select name="status"><option value="draft">Still experimenting</option><option value="tested" ${data.status === "tested" ? "selected" : ""}>Cooked & kept</option></select></label></div><label>Inspired by · source link<input type="url" name="source_url" value="${esc(data.source_url)}" placeholder="https://…"></label><label>Add a dish photo<input type="file" name="photo" accept="image/jpeg,image/png,image/webp" capture="environment"></label><p class="form-note">Phone photos are resized to 1600 px and saved privately as JPEGs without location metadata. Keep your original.</p><div class="modal-footer"><button type="button" class="btn" data-action="close">Keep thinking</button><button class="btn primary">Save recipe</button></div></form>`,
   );
 }
 function details(id) {
@@ -333,18 +360,29 @@ async function studio(id) {
 }
 function publishForm() {
   const r = recipes.find((x) => x.id === selected);
+  if (!r) return;
+  const photos = (r.photos || []).map((p) =>
+    typeof p === "string" ? p : p.id,
+  );
+  const preview = photos.length
+    ? `<div class="photo-strip">${photos.map((id) => `<img src="/photo/${esc(id)}" alt="Recipe photo">`).join("")}</div><p class="muted">${photos.length} attached photo${photos.length === 1 ? "" : "s"} will be published.</p>`
+    : `<p class="muted">No photos are attached to this recipe.</p>`;
   modal(
     "Review your public recipe.",
-    `<form id="publish-form"><p><strong>${esc(r.title)}</strong></p><p class="muted">This publishes the title, introduction, ingredients, method, tags, source link and every attached recipe photo. Your private notes stay private. Public copies may be saved by other people.</p><label><input type="checkbox" name="rights" required>I reviewed the recipe and all photos, have the right to share them, and they contain no private information or identifiable people without permission.</label><label>Your notebook key<input type="password" name="key" required maxlength="64" autocomplete="current-password"></label><div class="modal-footer"><button type="button" class="btn" data-action="close">Keep private</button><button class="btn accent">Publish reviewed recipe</button></div></form>`,
+    `<form id="publish-form"><input type="hidden" name="recipe_id" value="${esc(r.id)}"><p><strong>${esc(r.title)}</strong></p>${preview}<p class="muted">This publishes the title, introduction, ingredients, method, tags, source link and ${photos.length ? "the photos shown above" : "no photos"}. Your private notes stay private. Public copies may be saved by other people.</p><label><input type="checkbox" name="rights" required>I reviewed the recipe and ${photos.length ? "every photo shown above" : "the photo list (none attached)"}, have the right to share them, and they contain no private information or identifiable people without permission.</label><label>Your notebook key<input type="password" name="key" required maxlength="64" autocomplete="current-password"></label><div class="modal-footer"><button type="button" class="btn" data-action="close">Keep private</button><button class="btn accent">Publish reviewed recipe</button></div></form>`,
   );
 }
 async function nutritionForm(id) {
+  const recipe = recipes.find((x) => x.id === id);
+  if (!recipe) return;
   selected = id;
-  const r = recipes.find((x) => x.id === id),
-    n = await api("/recipes/" + id + "/nutrition");
+  const n = await api("/recipes/" + id + "/nutrition");
+  // A slower nutrition response must not replace the dialog for another recipe.
+  if (selected !== id) return;
+  const r = recipes.find((x) => x.id === id) || recipe;
   modal(
     "Nutrition, with its sources.",
-    `<p class="muted">Match each ingredient to one of your food records and its weighed amount. Values remain an estimate.</p><form id="nutrition-form">${r.ingredients.length ? '<div class="ingredients-map muted"><span>Ingredient</span><span>Grams</span><span>Food record</span></div>' : ""}${r.ingredients.map((i, n) => `<div class="ingredients-map"><span>${esc(i.name)}</span><input aria-label="Grams of ${esc(i.name)}" name="grams_${n}" type="number" min="0" max="100000" step="any" value="${i.grams ?? ""}"><select aria-label="Food source for ${esc(i.name)}" name="food_${n}"><option value="">Not matched</option>${foods.map((f) => `<option value="${f.id}" ${f.id === i.food_id ? "selected" : ""}>${esc(f.name)} (${esc(f.state)})</option>`).join("")}</select></div>`).join("")}<div class="modal-footer"><button type="button" class="btn" data-action="food-new">Add a food label</button><button class="btn primary">Save matches</button></div></form><hr class="divider"><h3>${n.status === "incomplete" ? "Incomplete estimate" : "Estimated nutrition"}</h3>${n.status === "incomplete" ? `<div class="notice warning">Unmatched ingredients: ${esc(n.missing.join(", ") || "no ingredients yet")}. Totals remain unknown until every ingredient is matched.</div>` : ""}<p class="muted">${n.per_serving ? "Per serving" : "Whole recipe · servings not recorded"}</p><div>${Object.entries(
+    `<p class="muted">Match each ingredient to one of your food records and its weighed amount. Values remain an estimate.</p><form id="nutrition-form"><input type="hidden" name="recipe_id" value="${esc(id)}">${r.ingredients.length ? '<div class="ingredients-map muted"><span>Ingredient</span><span>Grams</span><span>Food record</span></div>' : ""}${r.ingredients.map((i, n) => `<div class="ingredients-map"><span>${esc(i.name)}</span><input aria-label="Grams of ${esc(i.name)}" name="grams_${n}" type="number" min="0" max="100000" step="any" value="${esc(safeNumberInput(i.grams))}"><select aria-label="Food source for ${esc(i.name)}" name="food_${n}"><option value="">Not matched</option>${foods.map((f) => `<option value="${f.id}" ${f.id === i.food_id ? "selected" : ""}>${esc(f.name)} (${esc(f.state)})</option>`).join("")}</select></div>`).join("")}<div class="modal-footer"><button type="button" class="btn" data-action="food-new">Add a food label</button><button class="btn primary">Save matches</button></div></form><hr class="divider"><h3>${n.status === "incomplete" ? "Incomplete estimate" : "Estimated nutrition"}</h3>${n.status === "incomplete" ? `<div class="notice warning">Unmatched ingredients: ${esc(n.missing.join(", ") || "no ingredients yet")}. Totals remain unknown until every ingredient is matched.</div>` : ""}<p class="muted">${n.per_serving ? "Per serving" : "Whole recipe · servings not recorded"}</p><div>${Object.entries(
       n.per_serving || n.recipe_total,
     )
       .map(
@@ -423,18 +461,46 @@ document.addEventListener("submit", async (e) => {
       });
       invitation = "";
       me = r.profile;
-      await reload();
+      exitPublicMode();
+      // Show the one-time recovery key before the fallible notebook refresh.
       modal(
         "Save your private notebook key.",
-        `<p class="muted">This key opens your notebook on any device. Save it in your password manager now. It is shown only once. Never paste it into ChatGPT or publish it.</p><div class="secret">${r.recovery_key}</div><div class="modal-footer"><button class="btn primary" data-action="close">I saved my key</button></div>`,
+        `<p class="muted">This key opens your notebook on any device. Save it in your password manager now. It is shown only once. Never paste it into ChatGPT or publish it.</p><div class="secret">${esc(r.recovery_key)}</div><div class="modal-footer"><button class="btn primary" data-action="close">I saved my key</button></div>`,
       );
+      try {
+        await reload();
+      } catch (error) {
+        recipes = [];
+        journal = [];
+        foods = [];
+        render();
+        toast(
+          "Notebook created. Loading it failed: " + error.message + " Reload the page after closing this dialog.",
+          true,
+        );
+      }
     } else if (f.id === "login-form") {
       me = (await api("/open", "POST", { key: val(fd, "key").trim() })).profile;
+      exitPublicMode();
       close();
-      await reload();
-      toast("Welcome back.");
+      try {
+        await reload();
+        toast("Welcome back.");
+      } catch (error) {
+        recipes = [];
+        journal = [];
+        foods = [];
+        render();
+        toast(error.message, true);
+      }
     } else if (f.id === "recipe-form") {
       const old = recipes.find((r) => r.id === selected) || imported || {};
+      const pendingIngredients = new Map();
+      for (const o of Array.isArray(old.ingredients) ? old.ingredients : []) {
+        const key = (o.name ?? "") + "\u0000" + (o.amount ?? "");
+        if (!pendingIngredients.has(key)) pendingIngredients.set(key, []);
+        pendingIngredients.get(key).push(o);
+      }
       const ingredients = val(fd, "ingredients")
         .split("\n")
         .filter((s) => s.trim())
@@ -446,11 +512,11 @@ document.addEventListener("submit", async (e) => {
             grams: null,
             food_id: null,
           };
-          return (
-            old.ingredients?.find(
-              (o) => o.name === i.name && o.amount === i.amount,
-            ) || i
-          );
+          // Consume matching old rows in order so repeated identical lines keep
+          // their own weights and food mappings instead of all taking the first.
+          const queue = pendingIngredients.get(i.name + "\u0000" + i.amount);
+          const match = queue && queue.length ? queue.shift() : null;
+          return match ? { ...match } : i;
         });
       const d = {
         title: val(fd, "title"),
@@ -524,21 +590,57 @@ document.addEventListener("submit", async (e) => {
         .replace(/^```(?:json)?\s*/, "")
         .replace(/\s*```$/, "");
       const d = JSON.parse(raw);
-      if (!d.title || !Array.isArray(d.ingredients) || !Array.isArray(d.steps))
+      if (
+        !d ||
+        typeof d !== "object" ||
+        typeof d.title !== "string" ||
+        !d.title.trim() ||
+        !Array.isArray(d.ingredients) ||
+        !Array.isArray(d.steps)
+      )
         throw new Error(
           "The JSON needs a title, ingredients array and steps array.",
         );
+      const textValue = (v) =>
+        typeof v === "string"
+          ? v
+          : typeof v === "number"
+            ? String(v)
+            : "";
+      const numberValue = (v) => {
+        const n = safeNumberInput(v);
+        return typeof n === "number" ? n : null;
+      };
       imported = {
-        ...d,
-        id: undefined,
-        status: "draft",
+        title: textValue(d.title),
+        description: textValue(d.description),
+        source_note: textValue(d.source_note),
+        source_url: textValue(d.source_url),
+        servings: numberValue(d.servings),
+        minutes: numberValue(d.minutes),
         ingredients: d.ingredients.map((i) =>
-          typeof i === "string" ? { name: i, amount: "" } : i,
+          typeof i === "string"
+            ? { name: i, amount: "", grams: null, food_id: null }
+            : {
+                name: textValue(i?.name),
+                amount: textValue(i?.amount),
+                grams: null,
+                food_id: null,
+              },
         ),
+        steps: d.steps.map(textValue).filter((s) => s.trim()),
+        tags: textList(d.tags).map(textValue).filter(Boolean),
+        notes: textValue(d.notes),
+        status: "draft",
+        language: ["en", "de", "nl", "vi"].includes(d.language)
+          ? d.language
+          : "en",
       };
       recipeForm(imported);
     } else if (f.id === "nutrition-form") {
-      const r = recipes.find((x) => x.id === selected);
+      const recipeId = val(fd, "recipe_id");
+      const r = recipes.find((x) => x.id === recipeId);
+      if (!r) throw new Error("Recipe changed. Reopen nutrition before saving.");
       await api("/recipes/" + r.id, "PUT", {
         ...r,
         ingredients: r.ingredients.map((i, n) => ({
@@ -548,7 +650,7 @@ document.addEventListener("submit", async (e) => {
         })),
       });
       await reload();
-      await nutritionForm(r.id);
+      if (selected === r.id) await nutritionForm(r.id);
       toast("Nutrition matches saved.");
     } else if (f.id === "settings-form") {
       await api("/me", "PATCH", Object.fromEntries(fd));
@@ -557,9 +659,15 @@ document.addEventListener("submit", async (e) => {
       render();
       toast("Preferences saved.");
     } else if (f.id === "publish-form") {
-      const r = recipes.find((x) => x.id === selected);
+      const recipeId = val(fd, "recipe_id");
+      const r = recipes.find((x) => x.id === recipeId);
+      if (!r) throw new Error("Recipe changed. Reopen it before publishing.");
+      const photo_ids = (r.photos || []).map((p) =>
+        typeof p === "string" ? p : p.id,
+      );
       await api("/recipes/" + r.id + "/publish", "POST", {
         version: r.version,
+        photo_ids,
         confirm: "PUBLISH_RECIPE",
         rights_confirmed: fd.has("rights"),
         key: val(fd, "key").trim(),
@@ -613,6 +721,10 @@ document.addEventListener("click", async (e) => {
         )
       ) {
         await api("/recipes/" + id, "DELETE", {});
+        if (selected === id) {
+          selected = null;
+          $("#print-card").innerHTML = "";
+        }
         close();
         await reload();
         toast("Recipe removed.");
@@ -628,6 +740,8 @@ document.addEventListener("click", async (e) => {
       recipes = [];
       journal = [];
       foods = [];
+      selected = null;
+      $("#print-card").innerHTML = "";
       close();
       render();
     } else if (a === "versions") {

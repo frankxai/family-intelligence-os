@@ -66,6 +66,7 @@ beforeEach(() => {
       delete: async (k) => objects.delete(k),
     },
   };
+  env.objects = objects;
 });
 async function request(path, method = "GET", data, cookie = "", extra = {}) {
   const headers = { Origin: origin, ...extra };
@@ -257,6 +258,7 @@ test("public snapshots exclude private notes and remain fixed after edits", asyn
         "POST",
         {
           version: 1,
+          photo_ids: [],
           confirm: "PUBLISH_RECIPE",
           rights_confirmed: true,
           key: "bad",
@@ -273,6 +275,7 @@ test("public snapshots exclude private notes and remain fixed after edits", asyn
         "POST",
         {
           version: 1,
+          photo_ids: [],
           confirm: "PUBLISH_RECIPE",
           rights_confirmed: true,
           key: a.recovery_key,
@@ -454,6 +457,7 @@ test("photo upload validates magic, enforces ownership, revokes public read", as
     "POST",
     {
       version: 1,
+      photo_ids: [image.id],
       confirm: "PUBLISH_RECIPE",
       rights_confirmed: true,
       key: a.recovery_key,
@@ -467,17 +471,72 @@ test("photo upload validates magic, enforces ownership, revokes public read", as
 test("recipe deletion clears versions, photos and publications; journal stays", async () => {
   const a = await join(),
     r = await create(a);
-  await request(
-    "/api/journal",
-    "POST",
-    { recipe_id: r.id, cooked_on: "2026-11-04", note: "synthetic memory" },
-    a.cookie,
+  const bytes = new Uint8Array(20);
+  bytes.set([255, 216, 255]);
+  const uploaded = await worker.fetch(
+    new Request(origin + "/api/recipes/" + r.id + "/photo", {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        Cookie: a.cookie,
+        "Content-Type": "image/jpeg",
+      },
+      body: bytes,
+    }),
+    env,
   );
+  assert.equal(uploaded.status, 201);
+  const image = await uploaded.json();
+  assert.equal(
+    (
+      await request(
+        "/api/recipes/" + r.id + "/publish",
+        "POST",
+        {
+          version: 1,
+          photo_ids: [image.id],
+          confirm: "PUBLISH_RECIPE",
+          rights_confirmed: true,
+          key: a.recovery_key,
+        },
+        a.cookie,
+      )
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await request(
+        "/api/journal",
+        "POST",
+        { recipe_id: r.id, cooked_on: "2026-11-04", note: "synthetic memory" },
+        a.cookie,
+      )
+    ).status,
+    201,
+  );
+  assert.equal(
+    db.prepare("SELECT count(*) n FROM photos").get().n,
+    1,
+    "photo fixture exists before deletion",
+  );
+  assert.equal(
+    db.prepare("SELECT count(*) n FROM publications").get().n,
+    1,
+    "publication fixture exists before deletion",
+  );
+  assert.equal(env.objects.size, 1);
   assert.equal(
     (await request("/api/recipes/" + r.id, "DELETE", {}, a.cookie)).status,
     200,
   );
   assert.equal(db.prepare("SELECT count(*) n FROM recipe_versions").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM photos").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM publications").get().n, 0);
+  assert.equal(db.prepare("SELECT count(*) n FROM recipes").get().n, 0);
+  assert.equal(env.objects.size, 0, "photo object removed from R2 storage");
+  assert.equal((await request("/public-photo/" + image.id)).status, 404);
+  assert.equal((await request("/r/" + r.id)).status, 404);
   assert.equal(
     db.prepare("SELECT recipe_id FROM journal").get().recipe_id,
     null,
@@ -585,6 +644,7 @@ test("public recipe URLs are server-rendered, escaped and revocable", async () =
     "POST",
     {
       version: 1,
+      photo_ids: [],
       confirm: "PUBLISH_RECIPE",
       rights_confirmed: true,
       key: a.recovery_key,
@@ -601,4 +661,126 @@ test("public recipe URLs are server-rendered, escaped and revocable", async () =
   assert.ok(html.includes("\\u003c/script>"));
   await request("/api/recipes/" + r.id + "/publish", "DELETE", {}, a.cookie);
   assert.equal((await request("/r/" + r.id)).status, 404);
+});
+
+test("cross-site top-level GET reaches public recipes while cross-site writes stay blocked", async () => {
+  const a = await join(),
+    r = await create(a);
+  assert.equal(
+    (
+      await request(
+        "/api/recipes/" + r.id + "/publish",
+        "POST",
+        {
+          version: 1,
+          photo_ids: [],
+          confirm: "PUBLISH_RECIPE",
+          rights_confirmed: true,
+          key: a.recovery_key,
+        },
+        a.cookie,
+      )
+    ).status,
+    200,
+  );
+  const page = await request("/r/" + r.id, "GET", undefined, "", {
+    "Sec-Fetch-Site": "cross-site",
+  });
+  assert.equal(page.status, 200);
+  assert.equal(
+    (
+      await request("/api/public", "GET", undefined, "", {
+        "Sec-Fetch-Site": "cross-site",
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await request("/api/recipes", "POST", recipe, a.cookie, {
+        "Sec-Fetch-Site": "cross-site",
+      })
+    ).status,
+    403,
+  );
+});
+
+test("publishing requires the reviewed photo set and rejects a photo added after review", async () => {
+  const a = await join(),
+    r = await create(a);
+  const bytes = new Uint8Array(20);
+  bytes.set([255, 216, 255]);
+  const uploaded = await worker.fetch(
+    new Request(origin + "/api/recipes/" + r.id + "/photo", {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        Cookie: a.cookie,
+        "Content-Type": "image/jpeg",
+      },
+      body: bytes,
+    }),
+    env,
+  );
+  assert.equal(uploaded.status, 201);
+  const image = await uploaded.json();
+  const publish = (extra) =>
+    request(
+      "/api/recipes/" + r.id + "/publish",
+      "POST",
+      {
+        version: 1,
+        confirm: "PUBLISH_RECIPE",
+        rights_confirmed: true,
+        key: a.recovery_key,
+        ...extra,
+      },
+      a.cookie,
+    );
+  assert.equal((await publish({})).status, 400);
+  // The reviewer saw no photos, but a photo now exists at publication time.
+  const stale = await publish({ photo_ids: [] });
+  assert.equal(stale.status, 409);
+  assert.equal((await (await request("/api/public")).json()).recipes.length, 0);
+  assert.equal((await publish({ photo_ids: [image.id, image.id] })).status, 409);
+  assert.equal((await publish({ photo_ids: [image.id] })).status, 200);
+  assert.equal((await request("/public-photo/" + image.id)).status, 200);
+});
+
+test("invalid calendar dates return 400 instead of throwing", async () => {
+  const a = await join();
+  for (const cooked_on of ["2026-13-01", "2026-02-30", "2026-1-1"]) {
+    const res = await request(
+      "/api/journal",
+      "POST",
+      { cooked_on, note: "synthetic memory" },
+      a.cookie,
+    );
+    assert.equal(res.status, 400, cooked_on);
+  }
+});
+
+test("recipe list stays within a bounded query count at the 500-recipe cap", async () => {
+  const a = await join();
+  const payload = JSON.stringify(validateRecipe(recipe));
+  const insert = db.prepare("INSERT INTO recipes VALUES(?,?,?,?,1,?,?)");
+  const stamp = new Date().toISOString();
+  for (let i = 0; i < 500; i++)
+    insert.run("recipe-" + i, a.profile.id, recipe.title, payload, stamp, stamp);
+  const prepare = env.DB.prepare;
+  let queries = 0;
+  env.DB.prepare = (q) => {
+    queries++;
+    return prepare(q);
+  };
+  let res;
+  try {
+    res = await request("/api/recipes", "GET", undefined, a.cookie);
+  } finally {
+    env.DB.prepare = prepare;
+  }
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  assert.equal(data.recipes.length, 500);
+  assert.ok(queries < 20, "expected bounded queries, got " + queries);
 });

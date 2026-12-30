@@ -942,30 +942,36 @@ dialog::backdrop {
   }
 }
 @media print {
-  body > * {
+  /* Only the private app shell swaps to #print-card. Public /r/<id> pages
+     load this stylesheet without the private-shell body class and must print
+     their normal article content. */
+  body.private-shell > * {
     display: none !important;
   }
-  #print-card {
+  body.private-shell #print-card {
     display: block !important;
     background: white;
     padding: 30px;
     font-family: Georgia, serif;
   }
-  #print-card h1 {
+  body.private-shell #print-card:empty {
+    display: none !important;
+  }
+  body.private-shell #print-card h1 {
     font-size: 40px;
   }
-  #print-card img {
+  body.private-shell #print-card img {
     max-width: 100%;
     max-height: 350px;
     object-fit: cover;
   }
-  #print-card li {
+  body.private-shell #print-card li {
     margin: 9px 0;
   }
-  #print-card .muted {
+  body.private-shell #print-card .muted {
     font-size: 12px;
   }
-  button {
+  body.private-shell button {
     display: none !important;
   }
 }

@@ -53,11 +53,10 @@ function arr(v, max = 100) {
   return v;
 }
 function date(v) {
-  if (
-    typeof v !== "string" ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(v) ||
-    new Date(v + "T12:00:00Z").toISOString().slice(0, 10) !== v
-  )
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v))
+    fail(400, "Invalid date");
+  const parsed = new Date(v + "T12:00:00Z");
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== v)
     fail(400, "Invalid date");
   return v;
 }
@@ -119,13 +118,14 @@ function origins(req, env) {
   const allowed = (env.ALLOWED_ORIGINS || "").split(",").filter(Boolean);
   const o = req.headers.get("origin");
   if (o && !allowed.includes(o)) fail(403, "Origin not allowed");
-  if (req.headers.get("sec-fetch-site") === "cross-site")
+  // Cross-site top-level GET navigations must reach public read-only pages
+  // (/r/<id>, /blog/<author>, /public-photo/<id>). Reject cross-site only on
+  // state-changing methods; SameSite=Strict cookies already keep private reads
+  // unauthenticated when a request is initiated from another site.
+  const safe = ["GET", "HEAD", "OPTIONS"].includes(req.method);
+  if (!safe && req.headers.get("sec-fetch-site") === "cross-site")
     fail(403, "Cross-site request rejected");
-  if (
-    !["GET", "HEAD", "OPTIONS"].includes(req.method) &&
-    !o &&
-    new URL(req.url).pathname !== "/mcp"
-  )
+  if (!safe && !o && new URL(req.url).pathname !== "/mcp")
     fail(403, "Origin required");
 }
 async function rate(env, key, limit) {
@@ -304,6 +304,17 @@ async function checkFoodRefs(env, pid, r) {
     )
       fail(400, "Food reference does not belong to this notebook");
 }
+function recordView(r, photos, published) {
+  return {
+    id: r.id,
+    version: r.version,
+    created_at: r.created_at,
+    updated_at: r.updated_at,
+    ...JSON.parse(r.data),
+    photos,
+    published,
+  };
+}
 async function record(env, pid, id) {
   const r = await ownedRecipe(env, pid, id);
   const photos = await all(
@@ -312,19 +323,47 @@ async function record(env, pid, id) {
     id,
     pid,
   );
-  return {
-    id: r.id,
-    version: r.version,
-    created_at: r.created_at,
-    updated_at: r.updated_at,
-    ...JSON.parse(r.data),
+  return recordView(
+    r,
     photos,
-    published: !!(await sql(
+    !!(await sql(
       env,
       "SELECT recipe_id FROM publications WHERE recipe_id=?",
       id,
     ).first()),
-  };
+  );
+}
+// Batch the list view: one query each for recipes, photos and publications
+// stays far below D1's per-invocation query limit at the 500-recipe pilot cap.
+async function records(env, pid) {
+  const rows = await all(
+    env,
+    "SELECT * FROM recipes WHERE profile_id=? ORDER BY updated_at DESC LIMIT 500",
+    pid,
+  );
+  const photos = await all(
+    env,
+    "SELECT id,recipe_id,mime,bytes FROM photos WHERE profile_id=?",
+    pid,
+  );
+  const publications = await all(
+    env,
+    "SELECT recipe_id FROM publications WHERE profile_id=?",
+    pid,
+  );
+  const byRecipe = new Map();
+  for (const p of photos) {
+    if (!byRecipe.has(p.recipe_id)) byRecipe.set(p.recipe_id, []);
+    byRecipe.get(p.recipe_id).push({
+      id: p.id,
+      mime: p.mime,
+      bytes: p.bytes,
+    });
+  }
+  const published = new Set(publications.map((p) => p.recipe_id));
+  return rows.map((r) =>
+    recordView(r, byRecipe.get(r.id) || [], published.has(r.id)),
+  );
 }
 function publicProjection(r) {
   return {
@@ -784,17 +823,7 @@ async function route(req, env) {
       });
     }
     if (path === "/api/recipes" && req.method === "GET")
-      return json({
-        recipes: await Promise.all(
-          (
-            await all(
-              env,
-              "SELECT id FROM recipes WHERE profile_id=? ORDER BY updated_at DESC LIMIT 500",
-              p.id,
-            )
-          ).map((r) => record(env, p.id, r.id)),
-        ),
-      });
+      return json({ recipes: await records(env, p.id) });
     if (path === "/api/recipes" && req.method === "POST") {
       const d = validateRecipe(await input(req));
       await checkFoodRefs(env, p.id, d);
@@ -911,6 +940,12 @@ async function route(req, env) {
           d.rights_confirmed !== true
         )
           fail(400, "Review the current recipe and confirm rights first");
+        if (
+          !Array.isArray(d.photo_ids) ||
+          d.photo_ids.length > 200 ||
+          d.photo_ids.some((x) => typeof x !== "string")
+        )
+          fail(400, "Review the current photos before publishing");
         if (!recipe.ingredients.length || !recipe.steps.length)
           fail(400, "Add ingredients and method before sharing");
         if ((await hash(text(d.key, 64, true))) !== p.recovery_hash)
@@ -921,6 +956,17 @@ async function route(req, env) {
           id,
           p.id,
         );
+        const current = photos.map((x) => x.id);
+        const reviewed = new Set(d.photo_ids);
+        if (
+          reviewed.size !== d.photo_ids.length ||
+          reviewed.size !== current.length ||
+          current.some((photoId) => !reviewed.has(photoId))
+        )
+          fail(
+            409,
+            "Photos changed. Review the current photos and publish again.",
+          );
         await env.DB.batch([
           sql(
             env,
@@ -929,7 +975,7 @@ async function route(req, env) {
             p.id,
             JSON.stringify(publicProjection(recipe)),
             r.version,
-            JSON.stringify(photos.map((x) => x.id)),
+            JSON.stringify(current),
             now(),
           ),
           audit(env, p.id, "recipe.publish", id),
