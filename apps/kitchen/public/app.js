@@ -87,7 +87,7 @@ const empty = (title, desc, action = "new", cta = "Add a recipe") =>
   `<div class="empty"><div><h3>${title}</h3><p class="muted">${desc}</p></div><button class="btn primary" data-action="${action}">${cta}</button></div>`;
 function shell(content) {
   $("#app").innerHTML =
-    `<div class="shell"><aside class="sidebar"><div class="brand">${icon("leaf")}<div>Kitchen Notes<small>A little everyday joy</small></div></div><nav>${[
+    `<div class="shell"><aside class="sidebar"><div class="brand">${icon("leaf")}<div>Kitchen Notes<small>A little everyday joy</small></div></div><nav aria-label="Notebook sections">${[
       ["recipes", "Recipes"],
       ["journal", "Cooking journal"],
       ["foods", "Food library"],
@@ -97,7 +97,7 @@ function shell(content) {
     ]
       .map(
         ([id, label]) =>
-          `<button data-nav="${id}" class="${view === id ? "active" : ""}">${icon(id)}${label}</button>`,
+          `<button data-nav="${id}" class="${view === id ? "active" : ""}" ${view === id ? 'aria-current="page"' : ""}>${icon(id)}${label}</button>`,
       )
       .join(
         "",
